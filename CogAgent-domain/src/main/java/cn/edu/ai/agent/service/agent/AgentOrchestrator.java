@@ -4,6 +4,7 @@ import cn.edu.ai.agent.service.agent.intent.IntentRecognizer;
 import cn.edu.ai.agent.service.memory.MemoryManager;
 import cn.edu.ai.agent.service.rag.MultiRetriever;
 import cn.edu.ai.agent.service.rag.Reranker;
+import cn.edu.ai.agent.service.skill.SkillRegistry;
 import cn.edu.ai.api.dto.ChatRequest;
 import cn.edu.ai.api.dto.ChatResponse;
 import cn.edu.ai.api.dto.enums.AgentMode;
@@ -44,6 +45,36 @@ public class AgentOrchestrator {
     private final ReflectionAgent reflectionAgent;
     private final ModelRouter modelRouter;
     private final TraceService traceService;
+    private final SkillRegistry skills;
+
+    private record Turn(String query, String context, String skill, AgentMode mode,
+                        List<ChatResponse.SourceDocument> sources) {}
+
+    private Turn prepare(ChatRequest request, SkillRegistry.Selection selection, String conversationId, String traceId) {
+        String query = selection.message();
+        traceService.addSpan(traceId, "memory_recall", Map.of("message", query));
+        String memory = memoryManager.recallMemoryContext(conversationId, query);
+        memoryManager.saveUserMessage(conversationId, query);
+
+        traceService.addSpan(traceId, "intent_recognition", Map.of("message", query));
+        // 用户没选择skill，就让快速模型去主动识别有无合适skill
+        var intent = intentRecognizer.recognize(query, selection.name() == null ? skills.catalog() : List.of());
+        AgentMode mode = request.getMode() != null ? request.getMode() : intent.getAgentMode();
+        String skill = selection.name() != null ? selection.name() : intent.getSkill();
+        if (skill != null) {
+            traceService.addSpan(traceId, "skill_load", Map.of("name", skill,
+                    "source", selection.name() == null ? "model" : "user"));
+        }
+
+        String rag = "";
+        List<ChatResponse.SourceDocument> sources = new ArrayList<>();
+        if (request.isEnableRag() && intent.isNeedsRag()) {
+            traceService.addSpan(traceId, "rag_retrieval", Map.of());
+            rag = performRAG(query, sources, traceId);
+        }
+        traceService.addSpan(traceId, "agent_execution", Map.of("mode", mode.name(), "intent", intent.getIntentType()));
+        return new Turn(query, skills.instructions(skill) + mergeContext(memory, rag), skill, mode, sources);
+    }
 
     /**
      * 处理对话请求（同步）
@@ -52,37 +83,15 @@ public class AgentOrchestrator {
      * @return 对话响应
      */
     public ChatResponse chat(ChatRequest request) {
-        // 追踪完整链路
+        var selection = skills.resolve(request.getMessage(), request.getSkill());
         String traceId = traceService.startTrace("chat");
         try{
-            // 召回记忆上下文
             String conversationId = generateConversationId(request.getConversationId());
-            traceService.addSpan(traceId, "memory_recall", Map.of("message", request.getMessage()));
-            String memoryContext = memoryManager.recallMemoryContext(conversationId, request.getMessage());
-
-            // 保存对话历史
-            memoryManager.saveUserMessage(conversationId, request.getMessage());
-
-            traceService.addSpan(traceId, "intent_recognition", Map.of("message", request.getMessage()));
-            IntentRecognizer.IntentResult intent = intentRecognizer.recognize(request.getMessage());
-
-            AgentMode mode = request.getMode() != null ? request.getMode() : intent.getAgentMode();
-            log.info("选定 Agent 模式: {}, 意图: {}, 置信度: {}", mode, intent.getIntentType(), intent.getConfidence());
-
-            String ragContext = "";
-            List<ChatResponse.SourceDocument> sources = new ArrayList<>();
-            if (request.isEnableRag() && intent.isNeedsRag()) {
-                traceService.addSpan(traceId, "rag_retrieval", Map.of());
-                ragContext = performRAG(request.getMessage(), sources, traceId);
-            }
-
-            // 合并上下文
-            String context = mergeContext(memoryContext, ragContext);
-
-            traceService.addSpan(traceId, "agent_execution", Map.of("mode", mode.name(), "intent", intent.getIntentType()));
-            ChatResponse response = dispatchToAgent(mode, request, context, traceId);
+            Turn turn = prepare(request, selection, conversationId, traceId);
+            ChatResponse response = dispatchToAgent(turn, request, traceId);
+            response.setUsedSkill(turn.skill());
             response.setConversationId(conversationId);
-            response.setSources(sources.isEmpty() ? null : sources);
+            response.setSources(turn.sources().isEmpty() ? null : turn.sources());
             response.setTraceId(traceId);
 
             memoryManager.saveAssistantMessage(conversationId, response.getReply());
@@ -105,35 +114,13 @@ public class AgentOrchestrator {
      * 处理对话请求（流式 SSE）
      */
     public Flux<String> chatStream(ChatRequest request) {
+        var selection = skills.resolve(request.getMessage(), request.getSkill());
         // 追踪一次完整的请求链路
         String traceId = traceService.startTrace("chat_stream");
         try {
-            // 召回记忆上下文
             String conversationId = generateConversationId(request.getConversationId());
-            traceService.addSpan(traceId, "memory_recall", Map.of("message", request.getMessage()));
-            String memoryContext = memoryManager.recallMemoryContext(conversationId, request.getMessage());
-
-            // 保存对话历史
-            memoryManager.saveUserMessage(conversationId, request.getMessage());
-
-            traceService.addSpan(traceId, "intent_recognition", Map.of("message", request.getMessage()));
-            IntentRecognizer.IntentResult intent = intentRecognizer.recognize(request.getMessage());
-
-            AgentMode mode = request.getMode() != null ? request.getMode() : intent.getAgentMode();
-            log.info("选定 Agent 模式: {}, 意图: {}, 置信度: {}", mode, intent.getIntentType(), intent.getConfidence());
-
-            String ragContext = "";
-            List<ChatResponse.SourceDocument> sources = new ArrayList<>();
-            if (request.isEnableRag() && intent.isNeedsRag()) {
-                traceService.addSpan(traceId, "rag_retrieval", Map.of());
-                ragContext = performRAG(request.getMessage(), sources, traceId);
-            }
-
-            // 合并上下文
-            String context = mergeContext(memoryContext, ragContext);
-
-            traceService.addSpan(traceId, "agent_stream_execution", Map.of("mode", mode.name(), "intent", intent.getIntentType()));
-            String promptText = buildDirectPrompt(request.getMessage(), context);
+            Turn turn = prepare(request, selection, conversationId, traceId);
+            String promptText = buildDirectPrompt(turn.query(), turn.context());
             String forceModel = request.getModelOptions() != null ? request.getModelOptions().getModel() : null;
 
             return modelRouter.stream(new Prompt(promptText), forceModel)
@@ -210,31 +197,32 @@ public class AgentOrchestrator {
     /**
      * 根据模式分发到对应的 Agent
      */
-    private ChatResponse dispatchToAgent(AgentMode mode, ChatRequest request, String context, String traceId) {
+    private ChatResponse dispatchToAgent(Turn turn, ChatRequest request, String traceId) {
+        AgentMode mode = turn.mode();
         String forceModel = request.getModelOptions() != null ? request.getModelOptions().getModel() : null;
 
         if(mode.equals(AgentMode.REACT)) {
-            ReActAgent.ReActResult result = reActAgent.execute(request.getMessage(), context, request.getTools(), traceId, forceModel);
+            ReActAgent.ReActResult result = reActAgent.execute(turn.query(), turn.context(), request.getTools(), traceId, forceModel);
             return ChatResponse.builder()
                     .reply(result.getFinalAnswer())
                     .thinkingSteps(result.getThinkingSteps())
                     .usedTools(result.getUsedTools())
                     .build();
         } else if(mode.equals(AgentMode.PLANNER)) {
-            PlannerAgent.PlanResult result = plannerAgent.execute(request.getMessage(), context, request.getTools(), traceId, forceModel);
+            PlannerAgent.PlanResult result = plannerAgent.execute(turn.query(), turn.context(), request.getTools(), traceId, forceModel);
             return ChatResponse.builder()
                     .reply(result.getFinalAnswer())
                     .thinkingSteps(result.getThinkingSteps())
                     .usedTools(result.getUsedTools())
                     .build();
         } else if(mode.equals(AgentMode.REFLECTION)) {
-            ReflectionAgent.ReflectionResult result = reflectionAgent.execute(request.getMessage(), context, traceId, forceModel);
+            ReflectionAgent.ReflectionResult result = reflectionAgent.execute(turn.query(), turn.context(), traceId, forceModel);
             return ChatResponse.builder()
                     .reply(result.getFinalAnswer())
                     .thinkingSteps(result.getThinkingSteps())
                     .build();
         } else if(mode.equals(AgentMode.DIRECT)) {
-            String reply = directChat(request.getMessage(), context, forceModel);
+            String reply = directChat(turn.query(), turn.context(), forceModel);
             return ChatResponse.builder()
                     .reply(reply)
                     .build();

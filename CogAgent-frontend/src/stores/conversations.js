@@ -97,6 +97,7 @@ export const useConversationsStore = defineStore('conversations', () => {
   function applyResponse(msg, res) {
     msg.content = res?.reply ?? ''
     msg.thinkingSteps = res?.thinkingSteps ?? []
+    msg.usedSkill = res?.usedSkill ?? null
     msg.usedTools = res?.usedTools ?? []
     msg.sources = res?.sources ?? []
     msg.model = res?.model ?? null

@@ -85,6 +85,7 @@ const modeLabel = computed(() => {
       <!-- —————— Agent 回答 —————— -->
       <template v-else>
         <!-- 执行轨迹放在答案之前：这是本产品的性格，折叠态只占一行 -->
+        <small v-if="message.usedSkill">已加载技能 · {{ message.usedSkill }}</small>
         <TracePanel
           v-if="showTrace"
           :steps="message.thinkingSteps"

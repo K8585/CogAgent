@@ -85,7 +85,7 @@ public class ReflectionAgent {
         List<ChatResponse.ThinkingStep> thinkingSteps = new ArrayList<>();
         String contextStr = "";
         if(context != null && !context.isBlank()) {
-            contextStr =  "参考信息:\n" + context;
+            contextStr =  "参考信息:\n" + context + "\n\n";
         }
 
         traceService.addSpan(traceId, "reflection_initial", Map.of("query", query));
@@ -102,7 +102,7 @@ public class ReflectionAgent {
         for(int i = 0; i < MAX_REFLECTIONS; i++) {
             traceService.addSpan(traceId, "reflection_round_" + (i + 1), Map.of());
 
-            String promptReflect = String.format(REFLECTION_PROMPT, query, currentAnswer);
+            String promptReflect = String.format(REFLECTION_PROMPT, contextStr + "\n" + query, currentAnswer);
             String reflection = modelRouter.call(new Prompt(promptReflect), null).getResult().getOutput().getText();
             log.info("第 {} 轮反思结果: {}", i + 1, truncate(reflection, 200));
 
@@ -118,7 +118,7 @@ public class ReflectionAgent {
                 break;
             }
 
-            String promptImprove = String.format(IMPROVEMENT_PROMPT, query, currentAnswer, reflection);
+            String promptImprove = String.format(IMPROVEMENT_PROMPT, contextStr + "\n" + query, currentAnswer, reflection);
             currentAnswer = modelRouter.call(new Prompt(promptImprove), null).getResult().getOutput().getText();
             reflectionCount ++;
             thinkingSteps.add(ChatResponse.ThinkingStep.builder()

@@ -1,5 +1,6 @@
 package cn.edu.ai.agent.service.agent.intent;
 
+import cn.edu.ai.agent.service.skill.SkillRegistry.Summary;
 import cn.edu.ai.api.dto.enums.AgentMode;
 import cn.edu.ai.infrastructure.llm.ModelRouter;
 import lombok.Builder;
@@ -35,22 +36,29 @@ public class IntentRecognizer {
             用户输入: 
             %s
             
-            请仅返回意图类别名称（如 SIMPLE_CHAT），不要返回其他内容。
+            %s
             """;
 
     /**
      * 识别用户意图
      */
     public IntentResult recognize(String userInput) {
+        return recognize(userInput, List.of());
+    }
+
+    public IntentResult recognize(String userInput, List<Summary> catalog) {
         log.info("开始意图识别: input={}", truncate(userInput, 100));
 
         IntentResult ruleResult = ruleBasedRecognize(userInput);
-        if(ruleResult != null) {
+        if (ruleResult != null && catalog.isEmpty()) {
             log.info("规则命中意图: type={}, confidence={}", ruleResult.getIntentType(), ruleResult.getConfidence());
             return ruleResult;
         }
-        // 基于 LLM 的意图识别（兜底方案）
-        return llmBasedRecognize(userInput);
+        // 一次调用同时完成分类和技能选择
+        IntentResult result = llmBasedRecognize(userInput, catalog);
+        if (ruleResult == null) return result;
+        ruleResult.setSkill(result.getSkill());
+        return ruleResult;
     }
 
     /**
@@ -105,16 +113,30 @@ public class IntentRecognizer {
     /**
      * 基于 LLM 的意图识别（兜底方案）
      */
-    private IntentResult llmBasedRecognize(String userInput) {
+    private IntentResult llmBasedRecognize(String userInput, List<Summary> catalog) {
         try {
-            String prompt = String.format(INTENT_PROMPT_TEMPLATE, userInput);
-            String intentType = modelRouter.call(new Prompt(prompt), "deepseek-v4-flash")
-                    .getResult().getOutput().getText().trim().toUpperCase();
+            StringBuilder format = new StringBuilder("仅返回意图类别名称。");
+            if (!catalog.isEmpty()) {
+                format = new StringBuilder("""
+                        根据任务选择最适合的一项技能，仅输出 意图类别|技能名。
+                        没有明确匹配时输出 意图类别|NONE。可用技能如下：
+                        """);
+                for (Summary skill : catalog) {
+                    format.append(skill.name()).append(" - ").append(skill.description()).append('\n');
+                }
+            }
+            String prompt = String.format(INTENT_PROMPT_TEMPLATE, userInput, format);
+            String[] result = modelRouter.call(new Prompt(prompt), "deepseek-v4-flash")
+                    .getResult().getOutput().getText().strip().split("\\|", 2);
+            String intentType = result[0].strip().toUpperCase();
+            String selected = result.length == 2 ? result[1].strip() : "";
+            String skill = catalog.stream().map(Summary::name).filter(selected::equals).findFirst().orElse(null);
             AgentMode agentMode = mapToAgentMode(intentType);
             boolean needsRag = "KNOWLEDGE_QA".equals(intentType);
             log.info("LLM 意图识别结果: type={}, mode={}", intentType, agentMode);
 
             return IntentResult.builder()
+                    .skill(skill)
                     .intentType(intentType)
                     .agentMode(agentMode)
                     .confidence(0.8)
@@ -151,6 +173,7 @@ public class IntentRecognizer {
     @Builder
     public static class IntentResult {
         private String intentType;
+        private String skill;
         private AgentMode agentMode;
         private double confidence;
         private boolean needsRag;

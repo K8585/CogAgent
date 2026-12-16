@@ -1,5 +1,6 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { get } from '@/api/client'
 import { useSettingsStore } from '@/stores/settings'
 import { ALL_TOOL_VALUES, findMode } from '@/constants/agent'
 import { formatMs } from '@/utils/format'
@@ -17,6 +18,26 @@ const settings = useSettingsStore()
 const text = ref('')
 const box = ref(null)
 const composing = ref(false)
+const skills = ref([])
+const catalogFailed = ref(false)
+const command = /^\/skill(?:\s+\S+)?(?:\s+|$)/
+const currentSkill = computed(() => text.value.match(/^\/skill\s+(\S+)/)?.[1] || '')
+
+async function loadSkills() {
+  catalogFailed.value = false
+  try {
+    skills.value = await get('/api/v1/chat/skills')
+  } catch {
+    catalogFailed.value = true
+  }
+}
+onMounted(loadSkills)
+
+function selectSkill(name) {
+  const task = text.value.replace(command, '')
+  text.value = name ? `/skill ${name} ${task}` : task
+  box.value?.focus()
+}
 
 const canSend = computed(() => !props.running && text.value.trim().length > 0)
 
@@ -114,6 +135,22 @@ defineExpose({ focus: () => box.value?.focus() })
     </div>
 
     <div class="composer__foot">
+      <select
+        v-if="skills.length"
+        class="composer__skill"
+        aria-label="本轮技能"
+        :value="currentSkill"
+        :disabled="running"
+        @change="selectSkill($event.target.value)"
+      >
+        <option value="">技能 · 自动</option>
+        <option v-for="item in skills" :key="item.name" :value="item.name">
+          {{ item.name }} · {{ item.description }}
+        </option>
+      </select>
+      <button v-else-if="catalogFailed" class="btn btn--sm" type="button" @click="loadSkills">
+        重试加载技能
+      </button>
       <span class="composer__config">
         <span v-for="(part, i) in summary" :key="part" class="composer__config-item">
           <span v-if="i > 0" class="composer__dot">·</span>{{ part }}
@@ -185,6 +222,16 @@ defineExpose({ focus: () => box.value?.focus() })
   margin-top: 7px;
   font-size: var(--fs-xs);
   color: var(--ink-3);
+}
+
+.composer__skill {
+  max-width: min(36%, 180px);
+  padding: 3px 6px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  color: var(--ink-3);
+  background: var(--surface);
+  font: inherit;
 }
 
 .composer__config {

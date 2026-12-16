@@ -1,6 +1,7 @@
 package cn.edu.ai.trigger.http;
 
 import cn.edu.ai.agent.service.agent.AgentOrchestrator;
+import cn.edu.ai.agent.service.skill.SkillRegistry;
 import cn.edu.ai.api.dto.ChatRequest;
 import cn.edu.ai.api.dto.ChatResponse;
 import cn.edu.ai.types.common.Result;
@@ -8,6 +9,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -15,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
 
 import java.time.Duration;
+import java.util.List;
 
 /**
  * 对话接口控制器
@@ -27,6 +30,12 @@ import java.time.Duration;
 public class ChatController {
 
     private final AgentOrchestrator agentOrchestrator;
+    private final SkillRegistry skillRegistry;
+
+    @GetMapping("/skills")
+    public Result<List<SkillRegistry.Summary>> skills() {
+        return Result.success(skillRegistry.catalog());
+    }
 
     /**
      * 普通对话接口

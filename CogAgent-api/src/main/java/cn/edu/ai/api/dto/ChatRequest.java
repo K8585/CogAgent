@@ -26,6 +26,9 @@ public class ChatRequest {
     @NotBlank(message = "消息内容不能为空")
     private String message;
 
+    /** 本轮指定的技能名，留空时允许模型自动选择 */
+    private String skill;
+
     /** Agent 模式，默认 ReAct */
     @Builder.Default    // 在使用 @Builder 模式创建对象时，为字段指定默认值
     private AgentMode mode = AgentMode.REACT;

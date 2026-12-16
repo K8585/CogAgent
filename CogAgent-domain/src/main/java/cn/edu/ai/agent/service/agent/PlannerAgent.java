@@ -69,6 +69,9 @@ public class PlannerAgent {
             用户问题：
             %s
             
+            参考信息：
+            %s
+            
             执行结果：
             %s
             
@@ -122,7 +125,7 @@ public class PlannerAgent {
                     .build());
         }
 
-        String finalAnswer = synthesize(query, results.toString());
+        String finalAnswer = synthesize(query, context, results.toString());
 
         log.info("Planner Agent 执行完成，共 {} 个步骤", plan.size());
 
@@ -160,8 +163,8 @@ public class PlannerAgent {
         return steps;
     }
 
-    private String synthesize(String query, String results) {
-        String promptText = String.format(SYNTHESIZE_PROMPT, query, results);
+    private String synthesize(String query, String context, String results) {
+        String promptText = String.format(SYNTHESIZE_PROMPT, query, context, results);
         return modelRouter.call(new Prompt(promptText), null).getResult().getOutput().getText();
     }
 

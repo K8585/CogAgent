@@ -22,6 +22,9 @@ public class ChatResponse {
     /** 回复消息 */
     private String reply;
 
+    /** 本轮实际注入的技能名 */
+    private String usedSkill;
+
     /** Agent 执行的思考过程 */
     private List<ThinkingStep> thinkingSteps;
 
