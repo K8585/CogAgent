@@ -1,6 +1,9 @@
 package cn.edu.ai.agent.service.agent;
 
 import cn.edu.ai.api.dto.ChatResponse;
+import cn.edu.ai.agent.service.tool.BaseTool;
+import cn.edu.ai.agent.service.tool.ToolRegistry;
+import cn.edu.ai.agent.service.tool.ToolRouter;
 import cn.edu.ai.infrastructure.llm.ModelRouter;
 import cn.edu.ai.infrastructure.trace.TraceService;
 import lombok.Builder;
@@ -32,6 +35,8 @@ public class ReflectionAgent {
 
     private final ModelRouter modelRouter;
     private final TraceService traceService;
+    private final ToolRegistry toolRegistry;
+    private final ToolRouter toolRouter;
     private static final int MAX_REFLECTIONS = 3;
 
     private static final String INITIAL_PROMPT = """
@@ -79,10 +84,12 @@ public class ReflectionAgent {
     /**
      * 执行反思循环
      */
-    public ReflectionResult execute(String query, String context, String traceId, String forceModel) {
+    public ReflectionResult execute(String query, String context, List<String> availableTools, String traceId, String forceModel) {
         log.info("Reflection Agent 开始执行: query={}", query);
 
         List<ChatResponse.ThinkingStep> thinkingSteps = new ArrayList<>();
+        List<String> usedTools = new ArrayList<>();
+        String toolDescriptions = toolRegistry.buildToolDescriptions(availableTools);
         String contextStr = "";
         if(context != null && !context.isBlank()) {
             contextStr =  "参考信息:\n" + context;
@@ -90,7 +97,8 @@ public class ReflectionAgent {
 
         traceService.addSpan(traceId, "reflection_initial", Map.of("query", query));
         String prompt = String.format(INITIAL_PROMPT, contextStr, query);
-        String currentAnswer = modelRouter.call(new Prompt(prompt), forceModel).getResult().getOutput().getText();
+        String currentAnswer = generateWithTools(prompt, toolDescriptions, availableTools, forceModel,
+                traceId, "reflection_initial", usedTools, thinkingSteps, 1);
         thinkingSteps.add(ChatResponse.ThinkingStep.builder()
                 .step(1)
                 .thought("生成初始回答")
@@ -119,7 +127,8 @@ public class ReflectionAgent {
             }
 
             String promptImprove = String.format(IMPROVEMENT_PROMPT, query, currentAnswer, reflection);
-            currentAnswer = modelRouter.call(new Prompt(promptImprove), null).getResult().getOutput().getText();
+            currentAnswer = generateWithTools(promptImprove, toolDescriptions, availableTools, null,
+                    traceId, "reflection_improvement_" + (i + 1), usedTools, thinkingSteps, i + 3);
             reflectionCount ++;
             thinkingSteps.add(ChatResponse.ThinkingStep.builder()
                     .step(i + 3)
@@ -133,9 +142,45 @@ public class ReflectionAgent {
         return ReflectionResult.builder()
                 .finalAnswer(currentAnswer)
                 .reflectionCount(reflectionCount)
+                .usedTools(usedTools)
                 .thinkingSteps(thinkingSteps)
                 .build();
 
+    }
+
+    private static final Pattern TOOL_CALL_PATTERN = Pattern.compile(
+            "Tool:\\s*(.+?)\\s*\\RArgs:\\s*(\\{.*?})\\s*$", Pattern.DOTALL);
+
+    private String generateWithTools(String taskPrompt, String toolDescriptions, List<String> availableTools,
+                                     String forceModel, String traceId, String spanName,
+                                     List<String> usedTools, List<ChatResponse.ThinkingStep> thinkingSteps, int step) {
+        String promptWithTools = taskPrompt + "\n\n可用工具：\n" + toolDescriptions
+                + "如果需要调用工具，只输出以下格式，不要输出其他内容：\nTool: [工具名称]\nArgs: [JSON参数]\n"
+                + "如果不需要工具，请直接输出任务要求的内容。";
+        String output = modelRouter.call(new Prompt(promptWithTools), forceModel).getResult().getOutput().getText();
+        Matcher matcher = TOOL_CALL_PATTERN.matcher(output);
+        if (!matcher.find()) {
+            return output;
+        }
+
+        String toolName = matcher.group(1).trim();
+        if (availableTools != null && !availableTools.isEmpty() && !availableTools.contains(toolName)) {
+            return "模型请求调用未启用的工具：" + toolName;
+        }
+        BaseTool.ToolResult result = toolRouter.route(toolName, matcher.group(2).trim());
+        String toolOutput = result.getSuccess() ? result.getOutput() : "工具调用失败：" + result.getOutput();
+        usedTools.add(toolName);
+
+        traceService.addSpan(traceId, spanName + "_tool_call", Map.of(
+                "tool", toolName, "success", result.getSuccess(), "elapsed_ms", result.getElapsedMs()));
+        thinkingSteps.add(ChatResponse.ThinkingStep.builder()
+                .step(step)
+                .thought("调用工具 " + toolName)
+                .action(toolName + ":" + matcher.group(2).trim())
+                .stepResult(toolOutput)
+                .build());
+        return modelRouter.call(new Prompt(taskPrompt + "\n\n工具 " + toolName + " 的执行结果：\n" + toolOutput), forceModel)
+                .getResult().getOutput().getText();
     }
 
     private String truncate(String text, int maxLen) {
@@ -160,5 +205,6 @@ public class ReflectionAgent {
         private String finalAnswer;
         private List<ChatResponse.ThinkingStep> thinkingSteps;
         private int reflectionCount;
+        private List<String> usedTools;
     }
 }
