@@ -216,10 +216,11 @@ public class AgentOrchestrator {
                     .usedTools(result.getUsedTools())
                     .build();
         } else if(mode.equals(AgentMode.REFLECTION)) {
-            ReflectionAgent.ReflectionResult result = reflectionAgent.execute(turn.query(), turn.context(), traceId, forceModel);
+            ReflectionAgent.ReflectionResult result = reflectionAgent.execute(turn.query(), turn.context(), request.getTools(), traceId, forceModel);
             return ChatResponse.builder()
                     .reply(result.getFinalAnswer())
                     .thinkingSteps(result.getThinkingSteps())
+                    .usedTools(result.getUsedTools())
                     .build();
         } else if(mode.equals(AgentMode.DIRECT)) {
             String reply = directChat(turn.query(), turn.context(), forceModel);
