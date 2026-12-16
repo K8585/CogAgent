@@ -15,6 +15,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -54,7 +56,6 @@ public class AgentOrchestrator {
         String query = selection.message();
         traceService.addSpan(traceId, "memory_recall", Map.of("message", query));
         String memory = memoryManager.recallMemoryContext(conversationId, query);
-        memoryManager.saveUserMessage(conversationId, query);
 
         traceService.addSpan(traceId, "intent_recognition", Map.of("message", query));
         // 用户没选择skill，就让快速模型去主动识别有无合适skill
@@ -94,9 +95,7 @@ public class AgentOrchestrator {
             response.setSources(turn.sources().isEmpty() ? null : turn.sources());
             response.setTraceId(traceId);
 
-            memoryManager.saveAssistantMessage(conversationId, response.getReply());
-            // 触发长期记忆归档的判断
-            memoryManager.archiveIfNeeded(conversationId);
+            memoryManager.saveTurn(conversationId, turn.query(), response.getReply());
 
             return response;
         } catch (Exception e) {
@@ -123,6 +122,7 @@ public class AgentOrchestrator {
             String promptText = buildDirectPrompt(turn.query(), turn.context());
             String forceModel = request.getModelOptions() != null ? request.getModelOptions().getModel() : null;
 
+            StringBuilder reply = new StringBuilder();
             return modelRouter.stream(new Prompt(promptText), forceModel)
                     .map(chatResponse -> {
                         if (chatResponse.getResult() != null && chatResponse.getResult().getOutput() != null) {
@@ -132,14 +132,16 @@ public class AgentOrchestrator {
                         return "";
                     })
                     .filter(text -> !text.isEmpty())
-                    .doOnComplete(() -> {
-                        traceService.endTrace(traceId);
-                        log.info("流式对话完成: traceId={}, conversationId={}", traceId, conversationId);
-                    })
-                    .doOnError(e -> {
-                        log.error("流式对话异常: traceId={}, conversationId={}", traceId, conversationId, e);
-                        traceService.endTrace(traceId);
-                    });
+                    .doOnNext(reply::append)
+                    // 流结束后，追加一个 Mono(最多发 1 个元素的流, 而 Flux 可以发多个)
+                    // 这里的本义不是利用 Mono 发元素，而是调用 Mono 的 fromRunnable 方法
+                    // .subscribeOn(Schedulers.boundedElastic()意思是 Runnable 被放到 boundedElastic 这个线程池里去跑(Reactor 自带)
+                    .concatWith(Mono.<String>fromRunnable(() ->
+                            memoryManager.saveTurn(conversationId, turn.query(), reply.toString()))
+                            .subscribeOn(Schedulers.boundedElastic()))
+                    .doOnError(e -> log.error("流式对话异常: traceId={}, conversationId={}", traceId, conversationId, e))
+                    // signal 参数是 SignalType 枚举，表示终止的方式(正常完成，错误，用户中途取消等等)
+                    .doFinally(signal -> traceService.endTrace(traceId));
         } catch (Exception e) {
             log.error("流式对话异常", e);
             traceService.endTrace(traceId);

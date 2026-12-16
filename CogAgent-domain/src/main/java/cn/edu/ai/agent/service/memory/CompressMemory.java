@@ -22,7 +22,7 @@ import java.util.*;
  */
 @Slf4j
 @Component
-public class LongTermMemory {
+public class CompressMemory {
 
     private static final String ARCHIVE_HASH_KEY_PREFIX = "memory:long:archive-hash:";
     private static final String SUMMARY_KEY_PREFIX = "memory:long:summary:";
@@ -32,7 +32,7 @@ public class LongTermMemory {
     private final OpenAiChatModel chatModel;
     private final EmbeddingModel embeddingModel;
 
-    public LongTermMemory(
+    public CompressMemory(
             MilvusService milvusService,
             RedisCacheService redisCacheService,
             @Qualifier("fallbackChatModel") OpenAiChatModel chatModel,
@@ -49,26 +49,29 @@ public class LongTermMemory {
      *
      * @param conversationId 会话 ID
      * @param history        会话历史
-     * @param summary        摘要文本
      */
-    public void archive(String conversationId, List<String> history, String summary) {
-        if (summary == null || summary.isBlank()) return;
-
-        // 如果该对话内容已被归档，则返回 false
+    public void archive(String conversationId, List<String> history) {
+        // 算 hash 去重
         String historyHash = sha256(String.join("\n", history));
-        Optional<String> previousHash = redisCacheService.get(ARCHIVE_HASH_KEY_PREFIX + conversationId, String.class);
-        if (previousHash.filter(historyHash::equals).isPresent()) return;
+        String hashKey = ARCHIVE_HASH_KEY_PREFIX + conversationId;
+        if (redisCacheService.get(hashKey, String.class).filter(historyHash::equals).isPresent()) return;
 
+        // 生成摘要
+        String summary = generateSummary(history);
+        if (summary == null || summary.isBlank()) throw new IllegalStateException("摘要为空");
+
+        // 向量化写入 Milvus
         String memoryId = "memory-" + UUID.randomUUID().toString().replace("-", "");
         float[] vector = embeddingModel.embed(summary);
         if (vector == null || vector.length == 0) {
             throw new IllegalStateException("长期记忆向量化结果为空");
         }
-        milvusService.insertMemoryVectors(List.of(memoryId), List.of(conversationId),
+        long inserted = milvusService.insertMemoryVectors(List.of(memoryId), List.of(conversationId),
                 List.of("long-memory"), List.of(toFloatList(vector)), List.of(summary));
-
+        if (inserted != 1) throw new IllegalStateException("Milvus 未确认写入摘要");
+        //  写 Redis：sha-256 永久保留在 redis; 具体记忆保留 30天, 30天后需去向量数据库查
+        redisCacheService.setPersistent(hashKey, historyHash);
         redisCacheService.set(SUMMARY_KEY_PREFIX + conversationId, summary, Duration.ofDays(30));
-        redisCacheService.set(ARCHIVE_HASH_KEY_PREFIX + conversationId, historyHash, Duration.ofDays(30));
         log.info("长期记忆归档成功: conversationId={}", conversationId);
     }
 
@@ -93,6 +96,11 @@ public class LongTermMemory {
         );
 
         log.info("长期记忆存储成功: conversationId={}", conversationId);
+    }
+
+    public boolean hasArchive(String conversationId) {
+        return redisCacheService.exists(ARCHIVE_HASH_KEY_PREFIX + conversationId)
+                || redisCacheService.exists(SUMMARY_KEY_PREFIX + conversationId);
     }
 
     /**
@@ -177,7 +185,7 @@ public class LongTermMemory {
             return summary;
         } catch (Exception e) {
             log.error("生成对话摘要失败", e);
-            return "对话摘要生成失败";
+            throw new IllegalStateException("对话摘要生成失败", e);
         }
 
     }

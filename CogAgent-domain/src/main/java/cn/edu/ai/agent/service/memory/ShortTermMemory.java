@@ -29,22 +29,31 @@ public class ShortTermMemory {
 
     private static final String KEY_PREFIX = "memory:short:";
 
-    /**
-     * 添加一条消息到对话历史
-     *
-     * @param conversationId 会话 ID
-     * @param role           消息角色（user / assistant）
-     * @param content        消息内容
-     */
-    public void addMessage(String conversationId, String role, String content) {
+    /** 归档开启时保留待处理的队首，成功归档后才裁剪。 */
+    public long addTurn(String conversationId, String query, String reply, boolean archiveEnabled) {
+        return cacheService.appendTurn(KEY_PREFIX + conversationId, "user:" + query, "assistant:" + reply,
+                Duration.ofMinutes(ttlMinutes), archiveEnabled ? 0 : maxTurns * 2);
+    }
+
+    public void archiveBatch(String conversationId, java.util.function.Consumer<List<String>> archive) {
         String key = KEY_PREFIX + conversationId;
-        String entry = role + ":" + content;
-
-        cacheService.listRightPush(key, entry);
-        cacheService.listTrim(key, -maxTurns * 2L, -1);
-        cacheService.expire(key, Duration.ofMinutes(ttlMinutes));
-
-        log.debug("短期记忆写入: conversationId={}, role={}", conversationId, role);
+        String lock = "memory:archive-lock:" + conversationId;
+        String token = java.util.UUID.randomUUID().toString();
+        // 加锁
+        if (!cacheService.tryLock(lock, token, Duration.ofMinutes(5))) {
+            return;
+        }
+        try {
+            // 从短期记忆取消息
+            List<String> batch = cacheService.listRange(key, 0, maxTurns * 2L - 1);
+            if (batch == null || batch.size() < maxTurns * 2) return;
+            // 实际调用 longTermMemory.archive(conversationId, batch)
+            archive.accept(batch);
+            cacheService.removePrefix(key, batch);
+        } finally {
+            // 解锁
+            cacheService.unlock(lock, token);
+        }
     }
 
     /**

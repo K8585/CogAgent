@@ -2,14 +2,9 @@ package cn.edu.ai.agent.service.memory;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.SystemMessage;
-import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -26,7 +21,7 @@ import java.util.List;
 public class MemoryManager {
 
     private final ShortTermMemory shortTermMemory;
-    private final LongTermMemory longTermMemory;
+    private final CompressMemory compressMemory;
 
     @Value("${agent.memory.long-term.enabled:true}")
     private boolean longTermEnabled;
@@ -35,18 +30,19 @@ public class MemoryManager {
     @Value("${agent.memory.long-term.top-k:3}")
     private int longTermTopK;
 
-    /**
-     * 保存用户消息
-     */
-    public void saveUserMessage(String conversationId, String content) {
-        shortTermMemory.addMessage(conversationId, "user", content);
-    }
-
-    /**
-     * 保存助手回复
-     */
-    public void saveAssistantMessage(String conversationId, String content) {
-        shortTermMemory.addMessage(conversationId, "assistant", content);
+    /** 同步和流式请求都只在正常完成后写入完整问答。 */
+    public void saveTurn(String conversationId, String query, String reply) {
+        if (reply == null || reply.isBlank()) return;
+        try {
+            long count = shortTermMemory.addTurn(conversationId, query, reply, longTermEnabled);
+            if (longTermEnabled && count >= maxTurns * 2L) {
+                // 【batch -> longTermMemory.archive(conversationId, batch)】被编译成一个 Consumer<List<String>> 对象
+                // 这个对象的 accept 方法就是 longTermMemory.archive(conversationId, batch)
+                shortTermMemory.archiveBatch(conversationId, batch -> compressMemory.archive(conversationId, batch));
+            }
+        } catch (Exception e) {
+            log.error("保存对话或归档失败: conversationId={}", conversationId, e);
+        }
     }
 
     /**
@@ -70,9 +66,10 @@ public class MemoryManager {
         }
 
         // 长期记忆召回：向量检索相关摘要
-        if (longTermEnabled && history.size() >= maxTurns * 2) {
+        if (longTermEnabled) {
             try {
-                List<String> memories = longTermMemory.recallByQuery(conversationId, query, longTermTopK);
+                if (!compressMemory.hasArchive(conversationId)) return context.toString();
+                List<String> memories = compressMemory.recallByQuery(conversationId, query, longTermTopK);
                 if (!memories.isEmpty()) {
                     context.append("\n相关长期记忆：\n");
                     for (String memory : memories) {
@@ -85,25 +82,6 @@ public class MemoryManager {
         }
 
         return context.toString();
-    }
-
-    /**
-     * 长期记忆归档
-     * 当对话轮次超过阈值时，通过 LLM 生成摘要并存入向量数据库
-     */
-    public void archiveIfNeeded(String conversationId) {
-        if(!longTermEnabled) return;
-
-        List<String> history = shortTermMemory.getHistory(conversationId);
-        // 未超过归档阈值，返回
-        if (history.size() < maxTurns * 2) return;
-
-        try {
-            String summary = longTermMemory.generateSummary(history);
-            longTermMemory.archive(conversationId, history, summary);
-        } catch (Exception e) {
-            log.error("长期记忆归档失败: conversationId={}", conversationId, e);
-        }
     }
 
     /**

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -98,6 +99,50 @@ public class RedisCacheService {
      */
     public boolean exists(String key) {
         return Boolean.TRUE.equals(redisTemplate.hasKey(buildKey(key)));
+    }
+
+    /** 同一轮的问答原子入队并续期: 往 Redis 的一个 list 里一次压入 question 和 answer，设置过期时间，超过上限就截断保留最新的。返回压入后列表的长度 */
+    public long appendTurn(String key, String question, String answer, Duration ttl, int limit) {
+        var script = new DefaultRedisScript<>("""
+                local n = redis.call('RPUSH', KEYS[1], ARGV[1], ARGV[2])
+                redis.call('EXPIRE', KEYS[1], ARGV[3])
+                local limit = tonumber(ARGV[4])
+                if limit > 0 then redis.call('LTRIM', KEYS[1], -limit, -1) end
+                return n
+                """, Long.class);
+        return redisTemplate.execute(script, List.of(buildKey(key)), question, answer,
+                Long.toString(ttl.toSeconds()), Integer.toString(limit));
+    }
+
+    public void setPersistent(String key, String value) {
+        try {
+            redisTemplate.opsForValue().set(buildKey(key), objectMapper.writeValueAsString(value));
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("归档标记序列化失败", e);
+        }
+    }
+
+    public boolean tryLock(String key, String token, Duration ttl) {
+        return Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(buildKey(key), token, ttl));
+    }
+
+    public void unlock(String key, String token) {
+        redisTemplate.execute(new DefaultRedisScript<>("""
+                if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+                return 0
+                """, Long.class), List.of(buildKey(key)), token);
+    }
+
+    /** 从 Redis list 删掉已归档的消息 */
+    public void removePrefix(String key, List<String> batch) {
+        redisTemplate.execute(new DefaultRedisScript<>("""
+                local items = redis.call('LRANGE', KEYS[1], 0, #ARGV - 1)
+                for i, value in ipairs(ARGV) do
+                    if items[i] ~= value then return 0 end
+                end
+                redis.call('LTRIM', KEYS[1], #ARGV, -1)
+                return 1
+                """, Long.class), List.of(buildKey(key)), batch.toArray());
     }
 
     private String buildKey(String key) {
