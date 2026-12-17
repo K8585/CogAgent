@@ -21,7 +21,7 @@ const MAX_CONVERSATIONS = 40
  *
  * 【会话 ID 的约定】
  * conversationId 由前端生成后传给后端，后端会原样沿用。这样浏览器里的会话
- * 与服务端 Redis 短期记忆、Milvus 长期记忆始终指向同一条会话，两边不会错位。
+ * 与服务端 Redis 短期记忆、Milvus 压缩记忆始终指向同一条会话，两边不会错位。
  * 反过来说：换一台电脑打开，看到的是空列表，而服务端仍然记得这段对话。
  */
 export const useConversationsStore = defineStore('conversations', () => {

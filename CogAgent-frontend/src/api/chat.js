@@ -1,3 +1,4 @@
+import { getMemoryUserId } from '@/utils/id'
 import { API_BASE, ApiError, post } from './client'
 
 /**
@@ -16,7 +17,7 @@ import { API_BASE, ApiError, post } from './client'
  *     送空数组等价于全选，没有「禁用全部工具」的表达方式。
  */
 function buildBody({ conversationId, message, mode, enableRag, tools, modelOptions }) {
-  const body = { message }
+  const body = { message, userId: getMemoryUserId() }
   if (conversationId) body.conversationId = conversationId
   if (mode) body.mode = mode
   body.enableRag = enableRag !== false

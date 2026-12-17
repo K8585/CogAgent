@@ -7,14 +7,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.List;
 
-/**
- * 记忆管理器
- * 统一管理短期记忆和长期记忆，负责：
- *   写入消息到短期记忆
- *   构建 LLM 所需的消息上下文
- *   触发长期记忆的归档
- *   记忆的生命周期管理
- */
+/** 会话 ID 用来找同一会话内的短期记忆和压缩记忆，用户 ID 用来找跨对话偏好。 */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -22,37 +15,49 @@ public class MemoryManager {
 
     private final ShortTermMemory shortTermMemory;
     private final CompressMemory compressMemory;
+    private final LongTermMemory longTermMemory;
 
-    @Value("${agent.memory.long-term.enabled:true}")
-    private boolean longTermEnabled;
+    @Value("${agent.memory.compression.enabled:true}")
+    private boolean compressionEnabled;
     @Value("${agent.memory.short-term.max-turns:20}")
     private int maxTurns;
-    @Value("${agent.memory.long-term.top-k:3}")
-    private int longTermTopK;
+    @Value("${agent.memory.compression.top-k:3}")
+    private int summaryTopK;
 
     /** 同步和流式请求都只在正常完成后写入完整问答。 */
-    public void saveTurn(String conversationId, String query, String reply) {
+    public void saveTurn(String userId, String conversationId, String query, String reply) {
         if (reply == null || reply.isBlank()) return;
         try {
-            long count = shortTermMemory.addTurn(conversationId, query, reply, longTermEnabled);
-            if (longTermEnabled && count >= maxTurns * 2L) {
-                // 【batch -> longTermMemory.archive(conversationId, batch)】被编译成一个 Consumer<List<String>> 对象
-                // 这个对象的 accept 方法就是 longTermMemory.archive(conversationId, batch)
-                shortTermMemory.archiveBatch(conversationId, batch -> compressMemory.archive(conversationId, batch));
+            long count = shortTermMemory.addTurn(conversationId, query, reply, compressionEnabled);
+            if (compressionEnabled && count >= maxTurns * 2L) {
+                shortTermMemory.compressOldestTurns(conversationId);
             }
         } catch (Exception e) {
-            log.error("保存对话或归档失败: conversationId={}", conversationId, e);
+            log.error("保存对话或压缩失败: conversationId={}", conversationId, e);
+        }
+
+        // 用户可能只聊一轮就新建对话，记录偏好无需等待窗口填满。
+        try {
+            longTermMemory.remember(userId, query);
+        } catch (Exception e) {
+            log.warn("更新用户偏好失败，本轮回答仍正常返回", e);
         }
     }
 
-    /**
-     * 召回记忆上下文
-     * 组装顺序：近期对话历史 + 长期记忆
-     */
-    public String recallMemoryContext(String conversationId, String query) {
+    public String recallMemoryContext(String userId, String conversationId, String query) {
         StringBuilder context = new StringBuilder();
 
-        // 短期记忆召回：最近对话历史
+        // 新会话没有原文和摘要，也可以沿用同一用户的偏好。
+        try {
+            String profile = longTermMemory.recall(userId);
+            if (!profile.isBlank()) {
+                context.append("用户长期偏好（仅在相关时参考，当前请求优先）：\n");
+                context.append(profile).append("\n");
+            }
+        } catch (Exception e) {
+            log.warn("读取用户偏好失败，继续使用会话记忆", e);
+        }
+
         List<String> history = shortTermMemory.getRecentHistory(conversationId, maxTurns);
         if (!history.isEmpty()) {
             context.append("近期对话历史：\n");
@@ -65,19 +70,19 @@ public class MemoryManager {
             }
         }
 
-        // 长期记忆召回：向量检索相关摘要
-        if (longTermEnabled) {
+        // 只检索当前会话中与问题相关的旧摘要
+        if (compressionEnabled) {
             try {
                 if (!compressMemory.hasArchive(conversationId)) return context.toString();
-                List<String> memories = compressMemory.recallByQuery(conversationId, query, longTermTopK);
+                List<String> memories = compressMemory.recallByQuery(conversationId, query, summaryTopK);
                 if (!memories.isEmpty()) {
-                    context.append("\n相关长期记忆：\n");
+                    context.append("\n本会话早期摘要：\n");
                     for (String memory : memories) {
                         context.append("- ").append(memory).append("\n");
                     }
                 }
             } catch (Exception e) {
-                log.warn("长期记忆召回失败: conversationId={}", conversationId, e);
+                log.warn("检索会话摘要失败: conversationId={}", conversationId, e);
             }
         }
 

@@ -99,9 +99,13 @@ agent:
     short-term:
       max-turns: 20
       ttl-minutes: 60
-    long-term:
+    # 会话内摘要，每次压缩窗口中较早的一半：比如20条短期记忆压缩最早的10条，然后清除压缩的10条信息，保留剩余10条短期记忆
+    compression:
       enabled: true
       top-k: 3
+    # 跨对话的用户偏好，独立于会话压缩
+    long-term:
+      enabled: true
 
 
 # 日志配置

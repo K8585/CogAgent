@@ -56,7 +56,7 @@ public class MilvusConfig {
     @Bean
     public Boolean agentMilvusCollections(MilvusServiceClient client) {
         ensureCollection(client, documentsCollectionName, "Agent 文档分块", false);
-        ensureCollection(client, memoriesCollectionName, "Agent 长期记忆", true);
+        ensureCollection(client, memoriesCollectionName, "Agent 会话摘要", true);
         return Boolean.TRUE;
     }
 

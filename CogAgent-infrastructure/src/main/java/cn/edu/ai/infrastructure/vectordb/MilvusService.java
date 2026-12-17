@@ -90,12 +90,12 @@ public class MilvusService {
         R<MutationResult> response = milvusClient.insert(insertParam);
 
         if (response.getStatus() != R.Status.Success.getCode()) {
-            log.error("Milvus 长期记忆插入失败: {}", response.getMessage());
-            throw new RuntimeException("长期记忆插入失败: " + response.getMessage());
+            log.error("Milvus 会话摘要插入失败: {}", response.getMessage());
+            throw new RuntimeException("会话摘要插入失败: " + response.getMessage());
         }
 
         long count = response.getData().getInsertCnt();
-        log.info("成功插入 {} 条长期记忆到集合 {}", count, milvusConfig.getMemoriesCollectionName());
+        log.info("成功插入 {} 条会话摘要到集合 {}", count, milvusConfig.getMemoriesCollectionName());
         return count;
     }
 
@@ -143,11 +143,11 @@ public class MilvusService {
         R<SearchResults> response = milvusClient.search(searchParam);
 
         if (response.getStatus() != R.Status.Success.getCode()) {
-            log.error("Milvus 长期记忆搜索失败: {}", response.getMessage());
-            throw new RuntimeException("长期记忆搜索失败: " + response.getMessage());
+            log.error("Milvus 会话摘要搜索失败: {}", response.getMessage());
+            throw new RuntimeException("会话摘要搜索失败: " + response.getMessage());
         }
 
-        log.debug("长期记忆搜索完成，conversationId={}, 返回 {} 条结果", conversationId, topK);
+        log.debug("会话摘要搜索完成，conversationId={}, 返回 {} 条结果", conversationId, topK);
         return response.getData();
     }
 

@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -114,6 +115,19 @@ public class RedisCacheService {
                 Long.toString(ttl.toSeconds()), Integer.toString(limit));
     }
 
+    /** Redis Hash 的各字段可以独立更新，避免读出整个对象再覆盖写回。 */
+    public void putHashField(String key, String field, String value) {
+        redisTemplate.opsForHash().put(buildKey(key), field, value);
+    }
+
+    public void removeHashField(String key, String field) {
+        redisTemplate.opsForHash().delete(buildKey(key), field);
+    }
+
+    public Map<Object, Object> getHash(String key) {
+        return redisTemplate.opsForHash().entries(buildKey(key));
+    }
+
     public void setPersistent(String key, String value) {
         try {
             redisTemplate.opsForValue().set(buildKey(key), objectMapper.writeValueAsString(value));
@@ -133,7 +147,11 @@ public class RedisCacheService {
                 """, Long.class), List.of(buildKey(key)), token);
     }
 
-    /** 从 Redis list 删掉已归档的消息 */
+    /**
+     * 从 Redis list 删掉已归档的消息
+     * 取前 batch.size() 个元素，
+     * 逐个比较：batch 的第 i 个元素是否等于 List 的第 i 个元素，只要有一个不相等，立刻返回 0
+     */
     public void removePrefix(String key, List<String> batch) {
         redisTemplate.execute(new DefaultRedisScript<>("""
                 local items = redis.call('LRANGE', KEYS[1], 0, #ARGV - 1)

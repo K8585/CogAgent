@@ -40,7 +40,7 @@ class SkillChatTest {
     }
 
     private ChatRequest request(String message) {
-        return ChatRequest.builder().conversationId("demo").mode(AgentMode.DIRECT).enableRag(false)
+        return ChatRequest.builder().userId("alice").conversationId("demo").mode(AgentMode.DIRECT).enableRag(false)
                 .message(message).build();
     }
 
@@ -60,7 +60,7 @@ class SkillChatTest {
     void explicitCommandIsNotStoredAndWorksOnStream() {
         when(router.stream(any(), any())).thenReturn(Flux.just(answer("完"), answer("成")));
         assertThat(agent.chatStream(request("/skill compare-options 你好，请对比两款产品")).collectList().block()).containsExactly("完", "成");
-        verify(memory).saveTurn("demo", "你好，请对比两款产品", "完成");
+        verify(memory).saveTurn("alice", "demo", "你好，请对比两款产品", "完成");
         verify(router).stream(argThat(p -> p.getContents().contains("不要虚构价格")), isNull());
         verifyNoMoreInteractions(router);
     }
@@ -73,7 +73,7 @@ class SkillChatTest {
         var input = request("/skill compare-options 你好，请对比");
         assertThatThrownBy(() -> agent.chatStream(input).blockLast()).hasMessage("中断");
         assertThat(agent.chatStream(input).take(1).blockLast()).isEqualTo("部分");
-        verify(memory, never()).saveTurn(anyString(), anyString(), anyString());
+        verify(memory, never()).saveTurn(any(), anyString(), anyString(), anyString());
     }
 
     @Test

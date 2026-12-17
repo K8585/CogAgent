@@ -55,7 +55,7 @@ public class AgentOrchestrator {
     private Turn prepare(ChatRequest request, SkillRegistry.Selection selection, String conversationId, String traceId) {
         String query = selection.message();
         traceService.addSpan(traceId, "memory_recall", Map.of("message", query));
-        String memory = memoryManager.recallMemoryContext(conversationId, query);
+        String memory = memoryManager.recallMemoryContext(request.getUserId(), conversationId, query);
 
         traceService.addSpan(traceId, "intent_recognition", Map.of("message", query));
         // 用户没选择skill，就让快速模型去主动识别有无合适skill
@@ -95,7 +95,7 @@ public class AgentOrchestrator {
             response.setSources(turn.sources().isEmpty() ? null : turn.sources());
             response.setTraceId(traceId);
 
-            memoryManager.saveTurn(conversationId, turn.query(), response.getReply());
+            memoryManager.saveTurn(request.getUserId(), conversationId, turn.query(), response.getReply());
 
             return response;
         } catch (Exception e) {
@@ -137,7 +137,7 @@ public class AgentOrchestrator {
                     // 这里的本义不是利用 Mono 发元素，而是调用 Mono 的 fromRunnable 方法
                     // .subscribeOn(Schedulers.boundedElastic()意思是 Runnable 被放到 boundedElastic 这个线程池里去跑(Reactor 自带)
                     .concatWith(Mono.<String>fromRunnable(() ->
-                            memoryManager.saveTurn(conversationId, turn.query(), reply.toString()))
+                            memoryManager.saveTurn(request.getUserId(), conversationId, turn.query(), reply.toString()))
                             .subscribeOn(Schedulers.boundedElastic()))
                     .doOnError(e -> log.error("流式对话异常: traceId={}, conversationId={}", traceId, conversationId, e))
                     // signal 参数是 SignalType 枚举，表示终止的方式(正常完成，错误，用户中途取消等等)
@@ -242,7 +242,7 @@ public class AgentOrchestrator {
     private String mergeContext(String memoryContext, String ragContext) {
         StringBuilder merged = new StringBuilder();
         if (memoryContext != null && !memoryContext.isBlank()) {
-            merged.append("对话历史 (供参考)：\n");
+            merged.append("记忆上下文 (供参考)：\n");
             merged.append(memoryContext);
         }
         if (ragContext != null && !ragContext.isBlank()) {

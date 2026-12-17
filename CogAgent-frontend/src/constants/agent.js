@@ -121,7 +121,7 @@ export const REQUEST_PIPELINE = [
   { name: 'RAG 检索', impl: '向量召回 + LLM 精排', note: '相似度阈值 0.5，精排取 Top 3' },
   { name: '上下文合并', impl: '记忆上下文 + 知识库上下文', note: '拼成单条 Prompt 交给 Agent' },
   { name: 'Agent 执行', impl: 'ReAct / Planner / Reflection / Direct', note: '产出回答与思考步骤' },
-  { name: '记忆更新', impl: '写回短期记忆，必要时归档', note: '超阈值触发长期记忆摘要' },
+  { name: '记忆更新', impl: '写回短期记忆，必要时归档', note: '记录用户偏好，满窗时压缩较早的对话' },
   { name: '链路追踪', impl: 'traceId + 多个 Span', note: '贯穿本次请求的每个阶段' },
 ]
 
@@ -129,7 +129,7 @@ export const REQUEST_PIPELINE = [
 export const SERVICE_DEPS = [
   { name: 'MySQL', role: '业务数据持久化', key: 'spring.datasource' },
   { name: 'Redis', role: '短期记忆、缓存', key: 'spring.data.redis' },
-  { name: 'Milvus', role: '文档分块与长期记忆向量库', key: 'milvus' },
+  { name: 'Milvus', role: '文档分块与会话摘要向量库', key: 'milvus' },
   { name: 'DeepSeek', role: '对话模型（主力 pro / 备用 flash）', key: 'spring.ai.openai' },
   { name: 'DashScope', role: 'Embedding 模型 text-embedding-v3', key: 'embedding' },
 ]

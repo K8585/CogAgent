@@ -6,7 +6,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
-import org.springframework.ai.model.ModelOptions;
+import jakarta.validation.constraints.Pattern;
 
 import java.util.List;
 
@@ -18,6 +18,10 @@ import java.util.List;
 @NoArgsConstructor
 @AllArgsConstructor
 public class ChatRequest {
+
+    /** 同一用户会在新会话中沿用userId，省略时只使用当前会话内记忆。 */
+    @Pattern(regexp = "[a-zA-Z0-9_-]{1,64}", message = "用户标识格式不正确")
+    private String userId;
 
     /** 会话 ID，为空则新建会话 */
     private String conversationId;

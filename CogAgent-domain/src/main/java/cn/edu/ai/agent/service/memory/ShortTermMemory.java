@@ -9,11 +9,10 @@ import org.springframework.stereotype.Component;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 /**
- * 短期记忆
- * 基于 Redis List 存储近期对话历史，自动滑动窗口淘汰。
- * 适用于维持单次会话上下文。
+ * 短期记忆，按会话保存最近的问答。Redis 列表中，一轮对应两条消息，先用户、后助手。
  */
 @Slf4j
 @Component
@@ -22,6 +21,8 @@ public class ShortTermMemory {
 
     private final RedisCacheService cacheService;
 
+    private final CompressMemory compressMemory;
+
     @Value("${agent.memory.short-term.max-turns:20}")
     private int maxTurns;
     @Value("${agent.memory.short-term.ttl-minutes:60}")
@@ -29,35 +30,43 @@ public class ShortTermMemory {
 
     private static final String KEY_PREFIX = "memory:short:";
 
-    /** 归档开启时保留待处理的队首，成功归档后才裁剪。 */
-    public long addTurn(String conversationId, String query, String reply, boolean archiveEnabled) {
+    /** 开启压缩时先保留原文，等摘要写入成功再移除；关闭时直接保留最近 N 轮。 */
+    public long addTurn(String conversationId, String query, String reply, boolean compressionEnabled) {
         return cacheService.appendTurn(KEY_PREFIX + conversationId, "user:" + query, "assistant:" + reply,
-                Duration.ofMinutes(ttlMinutes), archiveEnabled ? 0 : maxTurns * 2);
+                Duration.ofMinutes(ttlMinutes), compressionEnabled ? 0 : maxTurns * 2);
     }
 
-    public void archiveBatch(String conversationId, java.util.function.Consumer<List<String>> archive) {
+    /** 默认满 20 轮时只压缩最早 10 轮，保留最近 10 轮供用户继续追问。 */
+    public void compressOldestTurns(String conversationId) {
         String key = KEY_PREFIX + conversationId;
         String lock = "memory:archive-lock:" + conversationId;
-        String token = java.util.UUID.randomUUID().toString();
-        // 加锁
+        String token = UUID.randomUUID().toString();
+        // 同一会话可能同时完成多次请求，只让一个请求生成摘要。
         if (!cacheService.tryLock(lock, token, Duration.ofMinutes(5))) {
             return;
         }
         try {
-            // 从短期记忆取消息
-            List<String> batch = cacheService.listRange(key, 0, maxTurns * 2L - 1);
-            if (batch == null || batch.size() < maxTurns * 2) return;
-            // 实际调用 longTermMemory.archive(conversationId, batch)
-            archive.accept(batch);
-            cacheService.removePrefix(key, batch);
+            // 拿到锁后重新检查，前一个请求可能已经压缩过了。
+            int windowSize = maxTurns * 2;
+            List<String> window = cacheService.listRange(key, 0, windowSize - 1);
+            if (window == null || window.size() < windowSize) {
+                return;
+            }
+            // 要压缩的对话回合数（一轮对话两条信息）
+            int turnsToCompress = Math.max(1, maxTurns / 2);
+            // 要压缩的最早的信息
+            List<String> oldestMessages = window.subList(0, turnsToCompress * 2);
+            compressMemory.archive(conversationId, oldestMessages);
+
+            // 生成摘要期间可能有新消息入队，只移除刚才压缩的那段原文。
+            cacheService.removePrefix(key, oldestMessages);
         } finally {
-            // 解锁
             cacheService.unlock(lock, token);
         }
     }
 
     /**
-     * 获取会话的完整对话历史
+     * 获取 Redis 中尚未压缩的原文
      */
     public List<String> getHistory(String conversationId) {
         String key = KEY_PREFIX + conversationId;
