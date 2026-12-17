@@ -106,8 +106,10 @@ public class PlannerAgent {
                     Map.of("description", step.getDescription(), "tool", step.getToolName()));
 
             String stepResult;
+            Boolean toolSuccess = null;
             if (!"none".equalsIgnoreCase(step.getToolName())) {
                 BaseTool.ToolResult toolResult = toolRouter.route(step.getToolName(), step.getArgs());
+                toolSuccess = toolResult.getSuccess();
                 stepResult = toolResult.getSuccess() ? toolResult.getOutput() : "执行失败: " + toolResult.getOutput();
                 usedTools.add(step.getToolName());
             } else {
@@ -121,6 +123,8 @@ public class PlannerAgent {
                     .step(i + 1)
                     .thought(step.getDescription())
                     .action(step.getToolName())
+                    .toolName(toolSuccess == null ? null : step.getToolName())
+                    .toolSuccess(toolSuccess)
                     .stepResult(stepResult)
                     .build());
         }

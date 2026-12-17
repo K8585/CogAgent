@@ -52,6 +52,9 @@ public class ChatResponse {
         private String thought;
         private String action;
         private String stepResult;
+        /** 只有实际执行了工具的步骤才有这两个字段。 */
+        private String toolName;
+        private Boolean toolSuccess;
     }
 
     @Data

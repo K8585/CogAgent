@@ -177,6 +177,8 @@ public class ReflectionAgent {
                 .step(step)
                 .thought("调用工具 " + toolName)
                 .action(toolName + ":" + matcher.group(2).trim())
+                .toolName(toolName)
+                .toolSuccess(result.getSuccess())
                 .stepResult(toolOutput)
                 .build());
         return modelRouter.call(new Prompt(taskPrompt + "\n\n工具 " + toolName + " 的执行结果：\n" + toolOutput), forceModel)

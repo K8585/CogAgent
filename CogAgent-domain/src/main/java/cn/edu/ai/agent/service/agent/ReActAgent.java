@@ -127,7 +127,7 @@ public class ReActAgent {
                 return ReActResult.builder()
                         .finalAnswer(finalAnswer)
                         .thinkingSteps(thinkingSteps)
-                        .usedTools(availableTools)
+                        .usedTools(usedTools)
                         .iterations(i + 1)
                         .build();
             }
@@ -145,6 +145,8 @@ public class ReActAgent {
                         .step(i + 1)
                         .thought(thought)
                         .action(toolName + ":{" + toolInput + "}")
+                        .toolName(toolName)
+                        .toolSuccess(toolResult.getSuccess())
                         .stepResult(stepResult)
                         .build());
                 conversationBuffer.append(llmOutput).append("\n");
